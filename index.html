@@ -1,0 +1,191 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>エノン写像 カオスアトラクター ビジュアライザー</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<style>
+  body { background: #050505; color: #e0e0e0; }
+  canvas { display: block; cursor: crosshair; }
+  input[type=range] { accent-color: #dc2626; width: 100%; }
+  .panel { background: rgba(20,5,5,0.97); border: 1px solid #7f1d1d; }
+</style>
+</head>
+<body class="min-h-screen flex flex-col items-center p-4">
+<h1 class="text-2xl font-bold text-red-300 mb-2">エノン写像 カオスアトラクター ビジュアライザー</h1>
+<p class="text-gray-400 text-sm mb-4">Hénon Map — パラメータa/bでカオスアトラクターを探索。ズーム/パン対応。</p>
+
+<div class="flex flex-col lg:flex-row gap-4 w-full max-w-6xl">
+  <div class="panel rounded-xl p-3" style="position:relative;">
+    <canvas id="canvas" width="700" height="580" aria-label="エノン写像アトラクター描画キャンバス" role="img" tabindex="0"></canvas>
+  </div>
+
+  <div class="panel rounded-xl p-5 flex flex-col gap-4 min-w-[260px]">
+    <div>
+      <label class="block text-red-300 text-sm font-semibold mb-1">パラメータ a: <span id="aVal" class="text-yellow-300">1.40</span></label>
+      <input type="range" id="aSlider" min="0.1" max="1.8" step="0.01" value="1.4" aria-label="パラメータa" tabindex="0">
+    </div>
+    <div>
+      <label class="block text-red-300 text-sm font-semibold mb-1">パラメータ b: <span id="bVal" class="text-yellow-300">0.30</span></label>
+      <input type="range" id="bSlider" min="0.1" max="0.5" step="0.01" value="0.3" aria-label="パラメータb" tabindex="0">
+    </div>
+    <div>
+      <label class="block text-red-300 text-sm font-semibold mb-1">描画点数: <span id="ptVal" class="text-yellow-300">500000</span></label>
+      <input type="range" id="ptSlider" min="100000" max="1000000" step="50000" value="500000" aria-label="描画点数" tabindex="0">
+    </div>
+
+    <div>
+      <label class="block text-red-300 text-sm font-semibold mb-2">配色テーマ</label>
+      <div class="flex flex-col gap-1" role="radiogroup" aria-label="配色テーマ">
+        <label class="flex items-center gap-2 cursor-pointer text-sm"><input type="radio" name="th" value="0" checked tabindex="0">⬜ 白（古典スタイル）</label>
+        <label class="flex items-center gap-2 cursor-pointer text-sm"><input type="radio" name="th" value="1" tabindex="0">🔴 赤（熱エネルギー）</label>
+        <label class="flex items-center gap-2 cursor-pointer text-sm"><input type="radio" name="th" value="2" tabindex="0">🌈 虹（多彩）</label>
+      </div>
+    </div>
+
+    <div class="border-t border-red-900 pt-3">
+      <div class="text-xs text-gray-400 mb-2">
+        <div>描画済み: <span id="drawn" class="text-red-400">0</span> 点</div>
+        <div class="mt-1">ズーム: <span id="zoomVal" class="text-cyan-400">1.00x</span></div>
+        <div>パン: (<span id="panX" class="text-cyan-400">0.00</span>, <span id="panY" class="text-cyan-400">0.00</span>)</div>
+      </div>
+      <div class="text-xs text-gray-500">マウスホイール: ズーム / ドラッグ: パン</div>
+    </div>
+
+    <div class="flex gap-2">
+      <button id="resetViewBtn" class="flex-1 bg-gray-800 hover:bg-gray-600 text-white text-sm py-2 rounded-lg" tabindex="0" aria-label="ビューリセット">ビューリセット</button>
+      <button id="resetBtn" class="flex-1 bg-red-900 hover:bg-red-700 text-white text-sm py-2 rounded-lg" tabindex="0" aria-label="再描画">再描画</button>
+    </div>
+    <button id="saveBtn" class="bg-orange-900 hover:bg-orange-700 text-white text-sm py-2 rounded-lg" tabindex="0" aria-label="PNG保存">PNG保存</button>
+
+    <div class="text-xs text-gray-500 border-t border-red-900 pt-2">
+      <div>x' = 1 - a·x² + y</div>
+      <div>y' = b·x</div>
+    </div>
+  </div>
+</div>
+
+<script>
+const canvas = document.getElementById('canvas');
+const ctx = canvas.getContext('2d');
+const W = canvas.width, H = canvas.height;
+
+let a=1.4, b=0.3, nPts=500000, themeIdx=0;
+let zoom=1, panX=0, panY=0;
+let dragging=false, dragStart={x:0,y:0}, panStart={x:0,y:0};
+let animId=null, drawn=0, px=0.1, py=0;
+
+const themes = [
+  () => `rgba(255,255,255,0.6)`,
+  (n) => `hsla(${(n*0.001)%60},100%,60%,0.6)`,
+  (n) => `hsla(${(n*0.005)%360},90%,60%,0.6)`,
+];
+
+function worldToCanvas(x, y) {
+  const scaleX = W / 6 * zoom, scaleY = H / 5 * zoom;
+  return [W/2 + (x + panX) * scaleX, H/2 - (y + panY) * scaleY];
+}
+
+function reset() {
+  if (animId) cancelAnimationFrame(animId);
+  ctx.fillStyle = '#080303';
+  ctx.fillRect(0, 0, W, H);
+  px = 0.1; py = 0;
+  drawn = 0;
+  document.getElementById('drawn').textContent = '0';
+  draw();
+}
+
+function draw() {
+  const colorFn = themes[themeIdx];
+  function step() {
+    const batch = Math.min(5000, nPts - drawn);
+    for (let i = 0; i < batch; i++) {
+      const nx = 1 - a*px*px + py;
+      const ny = b*px;
+      px = nx; py = ny;
+      if (!isFinite(px)||!isFinite(py)||Math.abs(px)>10||Math.abs(py)>10) {
+        px=0.1; py=0;
+      }
+      const [cx2, cy2] = worldToCanvas(px, py);
+      if (cx2>=0&&cx2<W&&cy2>=0&&cy2<H) {
+        ctx.fillStyle = colorFn(drawn);
+        ctx.fillRect(cx2, cy2, 1, 1);
+      }
+      drawn++;
+    }
+    document.getElementById('drawn').textContent = drawn.toLocaleString();
+    if (drawn < nPts) animId = requestAnimationFrame(step);
+    else {
+      px = Math.random()*0.2-0.1; py = Math.random()*0.2-0.1;
+      drawn = 0;
+      animId = requestAnimationFrame(step);
+    }
+  }
+  animId = requestAnimationFrame(step);
+}
+
+document.getElementById('aSlider').addEventListener('input', e => {
+  a = parseFloat(e.target.value);
+  document.getElementById('aVal').textContent = a.toFixed(2);
+  reset();
+});
+document.getElementById('bSlider').addEventListener('input', e => {
+  b = parseFloat(e.target.value);
+  document.getElementById('bVal').textContent = b.toFixed(2);
+  reset();
+});
+document.getElementById('ptSlider').addEventListener('input', e => {
+  nPts = parseInt(e.target.value);
+  document.getElementById('ptVal').textContent = nPts.toLocaleString();
+});
+document.querySelectorAll('input[name=th]').forEach(r => {
+  r.addEventListener('change', e => { themeIdx=parseInt(e.target.value); reset(); });
+});
+
+canvas.addEventListener('wheel', e => {
+  e.preventDefault();
+  const factor = e.deltaY < 0 ? 1.15 : 0.87;
+  zoom *= factor;
+  document.getElementById('zoomVal').textContent = zoom.toFixed(2) + 'x';
+  reset();
+}, {passive:false});
+
+canvas.addEventListener('mousedown', e => {
+  dragging = true;
+  dragStart = {x:e.clientX, y:e.clientY};
+  panStart = {x:panX, y:panY};
+});
+canvas.addEventListener('mousemove', e => {
+  if (!dragging) return;
+  const dx = (e.clientX - dragStart.x) / (W/6*zoom);
+  const dy = (e.clientY - dragStart.y) / (H/5*zoom);
+  panX = panStart.x + dx;
+  panY = panStart.y - dy;
+  document.getElementById('panX').textContent = panX.toFixed(2);
+  document.getElementById('panY').textContent = panY.toFixed(2);
+  reset();
+});
+canvas.addEventListener('mouseup', () => dragging=false);
+canvas.addEventListener('mouseleave', () => dragging=false);
+
+document.getElementById('resetViewBtn').addEventListener('click', () => {
+  zoom=1; panX=0; panY=0;
+  document.getElementById('zoomVal').textContent='1.00x';
+  document.getElementById('panX').textContent='0.00';
+  document.getElementById('panY').textContent='0.00';
+  reset();
+});
+document.getElementById('resetBtn').addEventListener('click', reset);
+document.getElementById('saveBtn').addEventListener('click', () => {
+  const link = document.createElement('a');
+  link.download = `henon-a${a}-b${b}.png`;
+  link.href = canvas.toDataURL();
+  link.click();
+});
+
+reset();
+</script>
+</body>
+</html>
